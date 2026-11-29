@@ -37,7 +37,13 @@ test('full journey: import pool -> brief -> run -> compare -> recalc -> decide',
   await page
     .getByPlaceholder('Вставьте исходный текст технического задания заказчика...')
     .fill(readFileSync(fixture('brief.md'), 'utf8'));
+  const briefAccepted = page.waitForResponse((response) =>
+    response.url().endsWith('/api/v1/briefs') && response.request().method() === 'POST');
   await page.getByRole('button', { name: /Извлечь требования/ }).click();
+  const receipt = await briefAccepted;
+  expect(receipt.status()).toBe(202);
+  expect(receipt.headers()['preference-applied']).toBe('respond-async');
+  expect(await receipt.json()).toMatchObject({ source_type: 'text', status: 'extracting' });
   await expect(page).toHaveURL(/\/briefs\/brf_[a-z0-9]+\/review/, { timeout: 90_000 });
 
   // 3. Review and confirm the extracted requirements.

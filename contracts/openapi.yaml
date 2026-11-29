@@ -169,7 +169,7 @@ paths:
         `source_type` is `pdf` for PDF, `docx` for DOCX, and `txt` for plain-text formats. The
         extracted text must fit the 200,000 character limit. The expanded DOCX document XML is
         limited to 32 MiB. Submit synthetic or de-identified text (see ADR-004). Returns `202`
-        after requirement extraction by default. For a multipart upload with `Prefer: respond-async`,
+        after requirement extraction by default. With `Prefer: respond-async` on either input format,
         `202` returns the stored brief with status `extracting`. Poll `GET /briefs/{briefId}` until
         `extracted`, `needs_review`, `confirmed`, or `failed`. The failure reason is in `reason_codes`.
       parameters:
@@ -177,7 +177,7 @@ paths:
         - $ref: '#/components/parameters/AcceptLanguage'
         - in: header
           name: Prefer
-          description: Use background requirement extraction for a multipart upload.
+          description: Use background requirement extraction for a JSON or multipart submission.
           schema:
             type: string
             enum: [respond-async]

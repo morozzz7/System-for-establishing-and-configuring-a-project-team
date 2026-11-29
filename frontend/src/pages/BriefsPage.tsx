@@ -114,7 +114,7 @@ export default function BriefsPage() {
 
       form.resetFields();
       setUploadedFile(null);
-      message.success(created.status === 'extracting' ? 'Файл принят. Извлекаем требования.' : `ТЗ "${created.title}" успешно создано`);
+      message.success(created.status === 'extracting' ? 'ТЗ принято. Извлекаем требования.' : `ТЗ "${created.title}" успешно создано`);
       navigate(`/briefs/${created.brief_id}/review`);
     } catch (error) {
       message.error(error instanceof Error ? error.message : 'Не удалось обработать ТЗ');

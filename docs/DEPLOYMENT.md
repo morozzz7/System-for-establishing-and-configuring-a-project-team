@@ -11,8 +11,9 @@ and started on the server over SSH. Secrets never enter the images or the reposi
 2. `build` pushes three images to GHCR:
    `ghcr.io/<owner>/teamopt-backend`, `-ml`, `-frontend`, tagged `sha-<7>` (plus `latest` on `main`).
 3. `deploy` copies `deploy/prod/docker-compose.yml` and `deploy/nginx/nginx.conf` to the server,
-   writes `.env` from repository secrets/vars, pulls the images, migrates/seeds, restarts the stack
-   and verifies `/api/v1/healthz`, `/ml/healthz` and `/` through the gateway.
+   writes `.env` from repository secrets/vars, pulls the images, and migrates/seeds. CD starts the
+   application services, validates nginx with a fresh config mount, recreates the gateway, and
+   verifies `/api/v1/healthz`, `/ml/healthz` and `/`.
 4. If verification fails, the previous tag recorded in `.env` is restored and the stack is restarted.
 
 ## Server prerequisites
@@ -83,7 +84,9 @@ compose="docker compose -f prod/docker-compose.yml --env-file .env -p teamopt-pr
 $compose pull
 $compose up -d --wait postgres
 $compose run --rm --entrypoint /usr/local/bin/seed backend   # migrations + reference data
-$compose up -d --remove-orphans --wait --wait-timeout 120
+$compose up -d --wait --wait-timeout 120 backend ml frontend
+$compose run --rm --no-deps --entrypoint nginx gateway -t
+$compose up -d --no-deps --force-recreate --remove-orphans --wait --wait-timeout 120 gateway
 
 curl -fsS http://127.0.0.1/api/v1/healthz
 curl -fsS http://127.0.0.1/api/v1/readyz

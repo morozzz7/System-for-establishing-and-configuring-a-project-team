@@ -36,14 +36,14 @@ honest error, because the manager cannot see that the answer is weaker.
 | Endpoint | Timeout | Retries | On failure |
 |---|---|---|---|
 | `/v1/extract` | 20 s | 1 (timeout, 5xx, malformed JSON) | brief `failed`, `ML_UNAVAILABLE`; manual entry allowed |
-| `/v1/extract` for background uploads | 60 s ML, 65 s Go per attempt, 130 s per job | 1 (same policy) | persisted brief `failed` with a reason code |
+| `/v1/extract` for background submissions | 60 s ML, 65 s Go per attempt, 130 s per job | 1 (same policy) | persisted brief `failed` with a reason code |
 | `/v1/embed` | 5 s | 1 (timeout, 5xx) | exact-synonym matching only, flagged as degraded in the UI |
 | `/v1/optimize` | `time_limit_ms` + 2 s grace | 0 | run `failed`, `SOLVER_TIMEOUT`; user may retry with a longer limit |
 
 - **Zero retries for optimization** is deliberate: the request is expensive and deterministic, so a
   retry burns the same CPU without new information. The client returns the failure and the UI offers
   an explicit "retry with 20 s" action.
-- Multipart `POST /briefs` with `Prefer: respond-async` stores the brief and returns its status URL
+- `POST /briefs` with `Prefer: respond-async` stores the brief and returns its status URL
   before ML finishes. The instance runs at most four jobs concurrently. A process exit can interrupt
   a job. Its stored text remains available, and the status endpoint reports the abandoned job as
   failed when the processing and persistence deadline expires.

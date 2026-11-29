@@ -48,11 +48,11 @@ OR-Tools CP-SAT has no supported Go API, so the optimizer lives in the ML servic
 1. `POST /api/v1/briefs`: brief text/file input (Go). Multipart uploads derive the contract
    `source_type` from the extension. Go parses DOCX and uses Poppler's `pdftotext` from the
    backend image for PDFs with a text layer. Unreadable, empty and oversized uploads are rejected
-   before calling ML. The browser sends PDF and DOCX with `Prefer: respond-async`. Go persists the
-   extracted document text, returns `202` with status `extracting`, and runs ML in the background.
+   before calling ML. The browser sends both text and files with `Prefer: respond-async`. Go persists
+   the brief text, returns `202` with status `extracting`, and runs ML in the background.
    The review page polls `GET /api/v1/briefs/{id}` for results or a failure reason. Pending and
-   failed extraction cannot be confirmed or used for optimization. Text submissions and multipart
-   requests without the preference receive the synchronous response.
+   failed extraction cannot be confirmed or used for optimization. API requests without the
+   preference receive the synchronous response.
 2. Go -> ML `POST /v1/extract` -> `Requirement[]` (role, competency, level, criticality must/should/nice,
    effort min/likely/max in person-days, assumptions, confidence, **evidence** span from the brief).
 3. Normalize competencies to taxonomy (ML `/v1/embed` + `/api/v1/taxonomy/normalize`; exact-synonym
@@ -158,9 +158,11 @@ the frontend uses `VITE_AUTH_LOGIN`/`VITE_AUTH_PASSWORD` to obtain a token in HT
 The LLM extraction model is passed by CD as the `LLM_MODEL` variable (unset or blank falls back to
 `qwen/qwen-2.5-72b-instruct`, which must be overridden for providers serving other model names).
 The gateway's `/api/` read timeout is 90 s to cover synchronous extraction (20 s per Go attempt,
-up to two attempts, ADR-004). Background document extraction allows up to four jobs per backend
-instance, with 60 s per ML attempt and a 130 s job deadline including one retry. Its upload response
+up to two attempts, ADR-004). Background brief extraction allows up to four jobs per backend
+instance, with 60 s per ML attempt and a 130 s job deadline including one retry. Its submission response
 and status requests complete independently of the ML call.
+CD validates nginx with a fresh configuration mount and recreates the gateway after a deploy or
+rollback. This applies `nginx.conf` even when SCP replaces the file rather than writing in place.
 
 Runtime ports, gateway URLs and the mock/API switch (`VITE_API_BASE_URL`) are documented in `README.md`
 (`README_RU.md` in Russian) and `frontend/README.md`; do not duplicate them here.

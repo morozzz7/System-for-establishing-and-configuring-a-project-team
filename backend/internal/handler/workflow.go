@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/teamopt/backend/internal/domain"
@@ -127,8 +128,22 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 		if in.SourceType == "" {
 			in.SourceType = "text"
 		}
+		switch in.SourceType {
+		case "text", "docx", "pdf", "txt":
+		default:
+			writeProblem(w, problem400(r, errors.New("invalid brief source_type")))
+			return
+		}
 		if in.Language == "" {
 			in.Language = "ru"
+		}
+		if in.Language != "ru" && in.Language != "en" {
+			writeProblem(w, problem400(r, errors.New("language must be ru or en")))
+			return
+		}
+		if strings.TrimSpace(in.Text) == "" || utf8.RuneCountInString(in.Text) > maxBriefTextRunes {
+			writeProblem(w, problem400(r, fmt.Errorf("brief text must contain between 1 and %d characters", maxBriefTextRunes)))
+			return
 		}
 		input = service.BriefInput{
 			Title:              in.Title,
@@ -140,7 +155,7 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if multipart && r.Header.Get("Prefer") == "respond-async" {
+	if r.Header.Get("Prefer") == "respond-async" {
 		b, err := h.Svc.StartBriefExtraction(r.Context(), input)
 		if errors.Is(err, service.ErrBriefExtractionBusy) {
 			p := domain.NewProblem(http.StatusServiceUnavailable, "CAPABILITY_UNAVAILABLE",
@@ -152,7 +167,7 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			writeProblem(w, domain.NewProblem(http.StatusServiceUnavailable, "CAPABILITY_UNAVAILABLE",
-				"Could not store the uploaded brief", requestID(r), nil))
+				"Could not store the submitted brief", requestID(r), nil))
 			return
 		}
 		w.Header().Set("Preference-Applied", "respond-async")

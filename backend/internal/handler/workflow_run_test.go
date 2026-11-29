@@ -441,16 +441,20 @@ func (f extractionTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return f(r)
 }
 
-func TestDocumentExtractionOutlivesUploadRequest(t *testing.T) {
+func TestBriefExtractionOutlivesCreateRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		newRequest func(*testing.T) *http.Request
 		upstream   int
 		body       string
 		wantStatus string
 		wantCount  int
 	}{
-		{"success", http.StatusOK, extractFixture, "extracted", 1},
-		{"timeout", http.StatusRequestTimeout, `{"reason_codes":["ML_TIMEOUT"]}`, "failed", 0},
+		{"document success", func(t *testing.T) *http.Request {
+			return newBriefUpload(t, "brief.DOCX", docxBrief(t))
+		}, http.StatusOK, extractFixture, "extracted", 1},
+		{"text success", newTextBriefRequest, http.StatusOK, extractFixture, "extracted", 1},
+		{"text timeout", newTextBriefRequest, http.StatusRequestTimeout, `{"reason_codes":["ML_TIMEOUT"]}`, "failed", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			allowResponse := make(chan struct{})
@@ -467,10 +471,10 @@ func TestDocumentExtractionOutlivesUploadRequest(t *testing.T) {
 			router := newWorkflowRouter(t, upstream)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			upload := newBriefUpload(t, "brief.DOCX", docxBrief(t)).WithContext(ctx)
-			upload.Header.Set("Prefer", "respond-async")
+			req := tc.newRequest(t).WithContext(ctx)
+			req.Header.Set("Prefer", "respond-async")
 			receipt := httptest.NewRecorder()
-			router.ServeHTTP(receipt, upload)
+			router.ServeHTTP(receipt, req)
 			cancel()
 
 			require.Equal(t, http.StatusAccepted, receipt.Code, receipt.Body.String())
@@ -500,4 +504,11 @@ func TestDocumentExtractionOutlivesUploadRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newTextBriefRequest(_ *testing.T) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/briefs", strings.NewReader(
+		`{"title":"Тестовое ТЗ","source_type":"text","language":"ru","text":"Разработать сервис на Go"}`))
+	req.Header.Set("Content-Type", "application/json")
+	return req
 }

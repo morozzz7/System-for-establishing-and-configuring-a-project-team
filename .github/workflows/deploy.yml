@@ -172,10 +172,14 @@ jobs:
             $compose pull
             $compose up -d --wait postgres
             $compose run --rm --entrypoint /usr/local/bin/seed backend
-            $compose up -d --remove-orphans --wait --wait-timeout 120
-            # A bind-mounted nginx.conf change does not recreate the gateway container.
-            $compose exec -T gateway nginx -t
-            $compose exec -T gateway nginx -s reload
+
+            start_services() {
+              $compose up -d --wait --wait-timeout 120 backend ml frontend || return
+              # SCP can replace the bind-mounted configuration's inode. Reloading the old
+              # container would keep that inode, so validate a fresh mount and recreate nginx.
+              $compose run --rm --no-deps --entrypoint nginx gateway -t || return
+              $compose up -d --no-deps --force-recreate --remove-orphans --wait --wait-timeout 120 gateway
+            }
 
             probe() {
               for attempt in $(seq 1 30); do
@@ -186,14 +190,15 @@ jobs:
               return 1
             }
 
-            if ! probe "http://127.0.0.1:${GATEWAY_PORT}/api/v1/healthz" \
+            if ! start_services \
+               || ! probe "http://127.0.0.1:${GATEWAY_PORT}/api/v1/healthz" \
                || ! probe "http://127.0.0.1:${GATEWAY_PORT}/ml/healthz" \
                || ! probe "http://127.0.0.1:${GATEWAY_PORT}/"; then
               echo "Deployment verification failed, rolling back to ${previous_tag:-<none>}" >&2
               if [ -n "$previous_tag" ]; then
                 sed "s/^IMAGE_TAG=.*/IMAGE_TAG=${previous_tag}/" .env > .env.rollback && mv .env.rollback .env
                 $compose pull
-                $compose up -d --remove-orphans --wait --wait-timeout 120
+                start_services
               fi
               exit 1
             fi

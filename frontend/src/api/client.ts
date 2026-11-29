@@ -172,7 +172,13 @@ async function fetchAllPages<T>(path: string): Promise<T[]> {
 // ──── briefs ────
 
 export async function createBrief(input: { title: string; text: string; language?: 'ru' | 'en' }): Promise<Brief> {
-  if (API_BASE) return backend<Brief>('/briefs', { method: 'POST', body: JSON.stringify({ ...input, language: input.language ?? 'ru', source_type: 'text' }) });
+  if (API_BASE) {
+    return backend<Brief>('/briefs', {
+      method: 'POST',
+      body: JSON.stringify({ ...input, language: input.language ?? 'ru', source_type: 'text' }),
+      headers: { Prefer: 'respond-async' },
+    });
+  }
   await delay();
   const brief: Brief = { brief_id: `brf_${Math.random().toString(36).slice(2, 8)}`, title: input.title, source_type: 'text', language: input.language ?? 'ru', status: 'needs_review', created_at: new Date().toISOString(), requirement_count: 0, needs_review_count: 0, reason_codes: [] };
   mockBriefs.unshift(brief);

@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	documentMLTimeout  = 60 * time.Second
-	documentJobTimeout = 130 * time.Second
-	briefSaveTimeout   = 5 * time.Second
+	backgroundMLTimeout  = 60 * time.Second
+	backgroundJobTimeout = 130 * time.Second
+	briefSaveTimeout     = 5 * time.Second
 )
 
 var ErrBriefExtractionBusy = errors.New("all background brief extraction slots are busy")
@@ -37,8 +37,8 @@ func (s *WorkflowService) StartBriefExtraction(ctx context.Context, input BriefI
 
 func (s *WorkflowService) finishBriefExtraction(ctx context.Context, record BriefRecord) {
 	defer func() { <-s.briefJobs }()
-	extractCtx, cancel := context.WithTimeout(ctx, documentJobTimeout)
-	outcome, err := s.extractBrief(extractCtx, &record, documentMLTimeout, s.ml.ExtractInBackground)
+	extractCtx, cancel := context.WithTimeout(ctx, backgroundJobTimeout)
+	outcome, err := s.extractBrief(extractCtx, &record, backgroundMLTimeout, s.ml.ExtractInBackground)
 	cancel()
 	if err != nil {
 		record.Status = "failed"
@@ -64,7 +64,7 @@ func extractionFailureReason(outcome mlclient.Outcome) string {
 
 func briefWithCurrentStatus(record *BriefRecord) *BriefRecord {
 	// A worker interrupted by process exit cannot leave a brief polling forever.
-	if record.Status == "extracting" && time.Since(record.CreatedAt) > documentJobTimeout+2*briefSaveTimeout {
+	if record.Status == "extracting" && time.Since(record.CreatedAt) > backgroundJobTimeout+2*briefSaveTimeout {
 		failed := *record
 		failed.Status = "failed"
 		failed.ReasonCodes = []string{"ML_TIMEOUT"}
