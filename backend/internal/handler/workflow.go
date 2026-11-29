@@ -40,17 +40,34 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 	contentType := r.Header.Get("Content-Type")
 
 	if strings.HasPrefix(contentType, "multipart/form-data") {
-		// Limit to 10 MB per openapi.yaml
-		if err := r.ParseMultipartForm(10 << 20); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBriefUploadBytes)
+		if err := r.ParseMultipartForm(maxBriefFileBytes); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeBriefFileTooLarge(w, r)
+				return
+			}
 			writeProblem(w, problem400(r, fmt.Errorf("file too large or invalid multipart form: %w", err)))
 			return
 		}
+		defer r.MultipartForm.RemoveAll()
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			writeProblem(w, problem400(r, fmt.Errorf("missing file field in multipart request: %w", err)))
 			return
 		}
 		defer file.Close()
+
+		if header.Size > maxBriefFileBytes {
+			writeBriefFileTooLarge(w, r)
+			return
+		}
+		source := briefFileSource(header.Filename)
+		if source == "" {
+			writeProblem(w, domain.NewProblem(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE",
+				"Unsupported brief file extension", requestID(r), nil))
+			return
+		}
 
 		fileBytes, err := io.ReadAll(file)
 		if err != nil {
@@ -66,9 +83,14 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		text := ExtractTextFromFile(header.Filename, fileBytes)
-		if len(strings.TrimSpace(text)) == 0 {
-			writeProblem(w, problem400(r, fmt.Errorf("uploaded file contains no extractable text")))
+		text, err := extractBriefFileText(r.Context(), source, fileBytes)
+		if errors.Is(err, errPDFExtractorUnavailable) {
+			writeProblem(w, domain.NewProblem(http.StatusServiceUnavailable, "CAPABILITY_UNAVAILABLE",
+				err.Error(), requestID(r), nil))
+			return
+		}
+		if err != nil {
+			writeProblem(w, problem400(r, err))
 			return
 		}
 
@@ -76,10 +98,14 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 		if lang == "" {
 			lang = "ru"
 		}
+		if lang != "ru" && lang != "en" {
+			writeProblem(w, problem400(r, errors.New("language must be ru or en")))
+			return
+		}
 
 		input = service.BriefInput{
 			Title:              title,
-			SourceType:         "document",
+			SourceType:         source,
 			Language:           lang,
 			Text:               text,
 			RequestedStartWeek: r.FormValue("requested_start_week"),
@@ -121,6 +147,12 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, briefJSON(b))
 }
+
+func writeBriefFileTooLarge(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, domain.NewProblem(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+		"Brief file must be at most 10 MiB", requestID(r), nil))
+}
+
 func (h *WorkflowHandler) ListBriefs(w http.ResponseWriter, _ *http.Request) {
 	items := h.Svc.ListBriefs()
 	out := make([]any, 0, len(items))

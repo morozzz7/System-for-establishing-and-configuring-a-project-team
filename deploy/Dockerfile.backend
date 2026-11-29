@@ -23,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
 # --- runtime ---
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata poppler-utils
 
 COPY --from=builder /api /usr/local/bin/api
 COPY --from=builder /seed /usr/local/bin/seed

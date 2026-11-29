@@ -45,7 +45,10 @@ OR-Tools CP-SAT has no supported Go API, so the optimizer lives in the ML servic
    middleware and the `sub` claim becomes the acting principal in the request context. Clients cannot
    assert identity: `decided_by`, `edited_by` and `actor` are server-derived echoes. `/healthz`,
    `/readyz` and `/auth/login` are public.
-1. `POST /api/v1/briefs`: brief text/file input (Go).
+1. `POST /api/v1/briefs`: brief text/file input (Go). Multipart uploads derive the contract
+   `source_type` from the extension. Go parses DOCX and uses Poppler's `pdftotext` from the
+   backend image for PDFs with a text layer. Unreadable, empty and oversized uploads are rejected
+   before calling ML.
 2. Go -> ML `POST /v1/extract` -> `Requirement[]` (role, competency, level, criticality must/should/nice,
    effort min/likely/max in person-days, assumptions, confidence, **evidence** span from the brief).
 3. Normalize competencies to taxonomy (ML `/v1/embed` + `/api/v1/taxonomy/normalize`; exact-synonym
@@ -130,6 +133,9 @@ docs/             PLAN.md (task status), ADR/, METRICS.md, DEPLOYMENT.md, screen
   per-endpoint timeouts, bounded retries and per-endpoint circuit breakers.
 
 ## Verification commands
+
+Local Go tests require `pdftotext` from the `poppler-utils` package.
+
 ```bash
 make lint-contracts # spectral + JSON Schema validation (offline Python gate)
 make fixtures      # regenerate eval/gold briefs and eval/synth scenarios (gitignored)

@@ -163,11 +163,13 @@ paths:
     post:
       tags: [Briefs]
       operationId: createBrief
-      summary: Upload a brief as text or file; extraction is started asynchronously.
+      summary: Upload a brief as text or a file and extract requirements.
       description: |
-        Accepts raw text or an uploaded document (`.docx`, `.pdf`, `.txt`). The raw text is stored,
-        personal data is stripped before any LLM call (see ADR-004). Returns `202` while extraction
-        runs; poll `GET /briefs/{briefId}`.
+        Accepts raw text or an uploaded document. PDF files must have a text layer. For uploads,
+        `source_type` is `pdf` for PDF, `docx` for DOCX, and `txt` for plain-text formats. The
+        extracted text must fit the 200,000 character limit. The expanded DOCX document XML is
+        limited to 32 MiB. Submit synthetic or de-identified text (see ADR-004). Returns `202`
+        after requirement extraction.
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
         - $ref: '#/components/parameters/AcceptLanguage'
@@ -194,16 +196,21 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Brief document (.docx/.pdf/.txt), max 10 MB.
+                  description: Brief document (.docx/.pdf/.txt/.md/.json), max 10 MiB.
                 title:
                   type: string
                   maxLength: 200
-                requested_start_week:
+                language:
                   type: string
-                  pattern: '^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$'
+                  enum: [ru, en]
+                  default: ru
+                requested_start_week:
+                  $ref: '#/components/schemas/WeekKey'
+                deadline_week:
+                  $ref: '#/components/schemas/WeekKey'
       responses:
         '202':
-          description: Brief stored; extraction queued.
+          description: Brief stored with extracted requirements or requirements awaiting review.
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -216,7 +223,7 @@ paths:
                 title: Portal migration to Go
                 source_type: text
                 language: ru
-                status: extracting
+                status: extracted
                 requested_start_week: '2026-W02'
                 deadline_week: '2026-W14'
                 created_at: '2026-11-05T09:14:00Z'
@@ -224,21 +231,31 @@ paths:
                 needs_review_count: 0
                 reason_codes: []
         '400':
-          $ref: '#/components/responses/Problem400'
+          description: Invalid request, unreadable document, or extracted text outside the supported length.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '413':
-          description: File too large (> 10 MB).
+          description: Upload too large (10 MiB file plus up to 1 MiB multipart overhead).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '415':
-          description: Unsupported media type.
+          description: Unsupported file extension.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
           $ref: '#/components/responses/Problem422'
+        '502':
+          description: Brief extraction failed in the upstream service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
           $ref: '#/components/responses/Problem503'
     get:

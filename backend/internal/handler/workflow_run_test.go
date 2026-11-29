@@ -11,6 +11,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -21,12 +23,11 @@ import (
 	"github.com/teamopt/backend/internal/service"
 )
 
-// fakeML is an ML service stub: it answers /v1/extract and /v1/optimize and records the
-// optimize request the workflow sent.
 type fakeML struct {
-	extract  string
-	optimize string
-	last     map[string]any
+	extract     string
+	optimize    string
+	last        map[string]any
+	lastExtract map[string]any
 }
 
 func (f *fakeML) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -36,6 +37,7 @@ func (f *fakeML) RoundTrip(r *http.Request) (*http.Response, error) {
 	var response string
 	switch r.URL.Path {
 	case "/v1/extract":
+		f.lastExtract, _ = payload["brief"].(map[string]any)
 		response = f.extract
 	case "/v1/optimize":
 		f.last = payload
@@ -350,34 +352,77 @@ func TestRunEndpointRejectsInvalidConstraints(t *testing.T) {
 }
 
 func TestCreateBrief_MultipartUpload(t *testing.T) {
-	fake := &fakeML{extract: extractFixture, optimize: optimizeFixture}
-	r := newWorkflowRouter(t, fake)
-
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("file", "technical_brief.txt")
+	pdf, err := os.ReadFile("testdata/brief.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = part.Write([]byte("Нужно разработать сервис аналитики на Go и React."))
-	_ = writer.WriteField("title", "Тестовое ТЗ из файла")
-	_ = writer.Close()
+	const text = "Разработать сервис на Go"
+	for _, tc := range []struct {
+		filename string
+		file     []byte
+		source   string
+		text     string
+		status   int
+	}{
+		{"brief.txt", []byte(text), "txt", text, http.StatusAccepted},
+		{"brief.md", []byte("# Проект\n\n" + text), "txt", "# Проект\n\n" + text, http.StatusAccepted},
+		{"brief.DOCX", docxBrief(t), "docx", text + "\nСрок 6 месяцев.", http.StatusAccepted},
+		{"brief.pdf", pdf, "pdf", text, http.StatusAccepted},
+		{"broken.docx", []byte(text), "", "", http.StatusBadRequest},
+		{"broken.pdf", []byte(text), "", "", http.StatusBadRequest},
+		{"blank.txt", []byte(" \n"), "", "", http.StatusBadRequest},
+		{"long.txt", []byte(strings.Repeat("Я", 200_001)), "", "", http.StatusBadRequest},
+		{"large.pdf", make([]byte, (10<<20)+1), "", "", http.StatusRequestEntityTooLarge},
+		{"unsupported.zip", []byte(text), "", "", http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			fake := &fakeML{extract: extractFixture}
+			rec := uploadBrief(t, newWorkflowRouter(t, fake), tc.filename, tc.file)
+			if rec.Code != tc.status {
+				t.Fatalf("POST /briefs = %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+			if tc.status != http.StatusAccepted {
+				if fake.lastExtract != nil {
+					t.Fatalf("invalid upload reached ML")
+				}
+				return
+			}
+			var res map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+				t.Fatal(err)
+			}
+			if res["title"] != "Тестовое ТЗ из файла" || res["source_type"] != tc.source || res["requirement_count"] != float64(1) {
+				t.Fatalf("unexpected brief response: %s", rec.Body)
+			}
+			if fake.lastExtract["source_type"] != tc.source || fake.lastExtract["text"] != tc.text {
+				t.Fatalf("unexpected ML payload: %v", fake.lastExtract)
+			}
+		})
+	}
+}
+
+func uploadBrief(t *testing.T, r http.Handler, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteField("title", "Тестовое ТЗ из файла"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/briefs", body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST /briefs multipart = %d, want 202, body: %s", rec.Code, rec.Body.String())
-	}
-	var res map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &res)
-	if res["title"] != "Тестовое ТЗ из файла" {
-		t.Fatalf("expected title 'Тестовое ТЗ из файла', got %v", res["title"])
-	}
-	if res["source_type"] != "document" {
-		t.Fatalf("expected source_type 'document', got %v", res["source_type"])
-	}
+	return rec
 }
