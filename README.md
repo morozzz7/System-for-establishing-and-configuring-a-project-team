@@ -122,23 +122,6 @@ repository variables/secrets, manual deploy and rollback are documented in
 > GitHub disables Mermaid `click` handlers in rendered Markdown for security. Expand the sections
 > above and use the links to explore the corresponding code and documents.
 
-## Screenshots
-
-Captured from the running stack (`http://localhost:9080`) with synthetic demo data only; all labels
-are in Russian because that is the product UI language.
-
-| [![Dashboard](docs/screenshots/01-dashboard.png)](docs/screenshots/01-dashboard.png) | [![Brief intake](docs/screenshots/02-briefs.png)](docs/screenshots/02-briefs.png) |
-|:---:|:---:|
-| **Resource dashboard** — availability, utilisation, portfolio and the guided pipeline | **Brief intake** — text or file upload with extraction instructions |
-
-| [![Run setup](docs/screenshots/03-run-config.png)](docs/screenshots/03-run-config.png) | [![Variants](docs/screenshots/04-variants.png)](docs/screenshots/04-variants.png) |
-|:---:|:---:|
-| **Run configuration** — horizon, weight presets and constraints | **Variant comparison** — P50/P80, M1-M12 score, roster and reason codes |
-
-| [![Employees](docs/screenshots/05-employees.png)](docs/screenshots/05-employees.png) | [![Competencies](docs/screenshots/06-reference.png)](docs/screenshots/06-reference.png) |
-|:---:|:---:|
-| **Employee pool** — profiles, competencies and assignment load | **Competency reference** — 390 taxonomy entries by family |
-
 ## Quick start with Docker
 
 ```bash
