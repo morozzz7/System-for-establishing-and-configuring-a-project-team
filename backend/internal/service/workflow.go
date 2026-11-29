@@ -32,6 +32,7 @@ type BriefRecord struct {
 	Requirements                                 []map[string]any
 	Review                                       []map[string]any
 	Diagnostics                                  map[string]any
+	ReasonCodes                                  []string
 }
 
 var ErrDecisionExists = errors.New("decision already recorded")
@@ -41,6 +42,7 @@ type WorkflowService struct {
 	mu         sync.RWMutex
 	ml         *mlclient.Client
 	briefs     map[string]*BriefRecord
+	briefJobs  chan struct{}
 	runs       map[string]map[string]any
 	snapshots  map[string]*runinput.Snapshot
 	variants   map[string]map[string]map[string]any // runID -> variantID -> full Variant payload
@@ -58,6 +60,7 @@ func NewWorkflowService(ml *mlclient.Client) *WorkflowService {
 	return &WorkflowService{
 		ml:         ml,
 		briefs:     map[string]*BriefRecord{},
+		briefJobs:  make(chan struct{}, 4),
 		runs:       map[string]map[string]any{},
 		snapshots:  map[string]*runinput.Snapshot{},
 		variants:   map[string]map[string]map[string]any{},
@@ -75,51 +78,71 @@ func (s *WorkflowService) SetCandidateSource(source CandidateSource) {
 }
 
 func (s *WorkflowService) CreateBrief(ctx context.Context, input BriefInput) (*BriefRecord, error) {
+	record := s.newBrief(input, "uploaded")
+	if _, err := s.extractBrief(ctx, record, 20*time.Second, s.ml.ExtractWithOutcome); err != nil {
+		return nil, err
+	}
+	if err := s.saveBrief(ctx, record); err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+func (s *WorkflowService) newBrief(input BriefInput, status string) *BriefRecord {
 	s.mu.Lock()
 	s.next++
 	seq := s.next
 	s.mu.Unlock()
-	id := s.newBriefID(seq)
-	req := map[string]any{"request_id": fmt.Sprintf("req_brief%04d", seq), "brief_id": id, "locale": input.Language,
-		"brief":    map[string]any{"language": input.Language, "text": input.Text, "source_type": input.SourceType},
-		"taxonomy": map[string]any{}, "options": map[string]any{"max_requirements": 60, "min_confidence": 0.55, "return_candidates": true, "timeout_ms": 20000}}
+	record := &BriefRecord{
+		BriefID: s.newBriefID(seq), Title: input.Title, SourceType: input.SourceType, Language: input.Language,
+		Status: status, RequestedStartWeek: input.RequestedStartWeek, DeadlineWeek: input.DeadlineWeek,
+		CreatedAt: time.Now().UTC(), Text: input.Text,
+	}
+	if start, deadline, ok := briefTimeline(record); ok {
+		record.RequestedStartWeek, record.DeadlineWeek = start, deadline
+	}
+	return record
+}
+
+func (s *WorkflowService) extractBrief(ctx context.Context, record *BriefRecord, timeout time.Duration,
+	extract func(context.Context, any, any) (mlclient.Outcome, error),
+) (mlclient.Outcome, error) {
+	req := map[string]any{"request_id": "req_brief" + record.BriefID[4:], "brief_id": record.BriefID, "locale": record.Language,
+		"brief":    map[string]any{"language": record.Language, "text": record.Text, "source_type": record.SourceType},
+		"taxonomy": map[string]any{}, "options": map[string]any{"max_requirements": 60, "min_confidence": 0.55, "return_candidates": true, "timeout_ms": timeout.Milliseconds()}}
 	var response struct {
 		Requirements []map[string]any `json:"requirements"`
 		Review       []map[string]any `json:"requirements_for_review"`
 		Diagnostics  map[string]any   `json:"diagnostics"`
 		Warnings     []string         `json:"warnings"`
 	}
-	outcome, err := s.ml.ExtractWithOutcome(ctx, req, &response)
+	outcome, err := extract(ctx, req, &response)
 	if err != nil {
-		slog.WarnContext(ctx, "brief extraction failed", "kind", outcome.Kind,
+		slog.WarnContext(ctx, "brief extraction failed", "brief_id", record.BriefID, "kind", outcome.Kind,
 			"attempts", outcome.Calls, "latency_ms", outcome.Latency.Milliseconds())
-		return nil, err
+		return outcome, err
 	}
 	if response.Diagnostics == nil {
 		response.Diagnostics = map[string]any{}
 	}
 	response.Diagnostics["ml_status"] = outcome.Status
 	response.Diagnostics["ml_attempts"] = outcome.Calls
-	status := "extracted"
+	record.Status = "extracted"
 	if len(response.Review) > 0 {
-		status = "needs_review"
+		record.Status = "needs_review"
 	}
-	record := &BriefRecord{
-		BriefID: id, Title: input.Title, SourceType: input.SourceType, Language: input.Language,
-		Status: status, RequestedStartWeek: input.RequestedStartWeek, DeadlineWeek: input.DeadlineWeek,
-		CreatedAt: time.Now().UTC(), Text: input.Text,
-		Requirements: response.Requirements, Review: response.Review, Diagnostics: response.Diagnostics,
-	}
-	if start, deadline, ok := briefTimeline(record); ok {
-		record.RequestedStartWeek, record.DeadlineWeek = start, deadline
+	record.Requirements, record.Review, record.Diagnostics = response.Requirements, response.Review, response.Diagnostics
+	return outcome, nil
+}
+
+func (s *WorkflowService) saveBrief(ctx context.Context, record *BriefRecord) error {
+	if err := s.persistBrief(ctx, record); err != nil {
+		return fmt.Errorf("persist brief: %w", err)
 	}
 	s.mu.Lock()
-	s.briefs[id] = record
+	s.briefs[record.BriefID] = record
 	s.mu.Unlock()
-	if err := s.persistBrief(ctx, record); err != nil {
-		return nil, fmt.Errorf("persist brief: %w", err)
-	}
-	return record, nil
+	return nil
 }
 
 func (s *WorkflowService) ListBriefs() []*BriefRecord {
@@ -140,17 +163,13 @@ func (s *WorkflowService) ListBriefs() []*BriefRecord {
 			if _, exists := byID[row.BriefID]; exists {
 				continue
 			}
-			b := briefFromStored(row)
-			s.mu.Lock()
-			s.briefs[row.BriefID] = b
-			s.mu.Unlock()
-			byID[row.BriefID] = b
+			byID[row.BriefID] = briefFromStored(row)
 		}
 	}
 
 	out := make([]*BriefRecord, 0, len(byID))
 	for _, b := range byID {
-		out = append(out, b)
+		out = append(out, briefWithCurrentStatus(b))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
@@ -167,7 +186,7 @@ func (s *WorkflowService) GetBrief(id string) (*BriefRecord, bool) {
 	repo := s.stores
 	s.mu.RUnlock()
 	if ok {
-		return b, true
+		return briefWithCurrentStatus(b), true
 	}
 	if repo == nil || repo.Briefs == nil {
 		return nil, false
@@ -176,11 +195,7 @@ func (s *WorkflowService) GetBrief(id string) (*BriefRecord, bool) {
 	if err != nil {
 		return nil, false
 	}
-	b = briefFromStored(row)
-	s.mu.Lock()
-	s.briefs[id] = b
-	s.mu.Unlock()
-	return b, true
+	return briefWithCurrentStatus(briefFromStored(row)), true
 }
 
 func (s *WorkflowService) ConfirmBrief(id string) (*BriefRecord, bool) {
@@ -188,13 +203,18 @@ func (s *WorkflowService) ConfirmBrief(id string) (*BriefRecord, bool) {
 	if !ok {
 		return nil, false
 	}
+	if !b.requirementsReady() {
+		return b, false
+	}
 	s.mu.Lock()
-	b.Status = "confirmed"
-	b.Requirements = append(b.Requirements, b.Review...)
-	b.Review = nil
+	confirmed := *b
+	confirmed.Status = "confirmed"
+	confirmed.Requirements = append(append([]map[string]any(nil), b.Requirements...), b.Review...)
+	confirmed.Review = nil
+	s.briefs[id] = &confirmed
 	s.mu.Unlock()
 	s.confirmBriefStored(context.Background(), id)
-	return b, ok
+	return &confirmed, true
 }
 
 // weightsPresets are the composite-score presets of contracts/reference.yaml
@@ -229,6 +249,9 @@ func (s *WorkflowService) CreateRun(ctx context.Context, briefID string, input m
 	b, ok := s.GetBrief(briefID)
 	if !ok {
 		return nil, fmt.Errorf("%w: brief %s not found", ErrInvalidRunInput, briefID)
+	}
+	if !b.requirementsReady() {
+		return nil, fmt.Errorf("%w: brief %s has no extraction result", ErrInvalidRunInput, briefID)
 	}
 	if b.Status != "confirmed" && len(b.Review) > 0 {
 		return nil, fmt.Errorf("%w: brief %s requires review", ErrInvalidRunInput, briefID)

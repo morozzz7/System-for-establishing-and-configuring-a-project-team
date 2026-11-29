@@ -127,6 +127,12 @@ ml_policy:
     retries: 1
     retry_on: [timeout, http_5xx, malformed_json]
     on_failure: brief.status = failed with reason code ML_UNAVAILABLE; requirements may be entered manually
+  extract_background:
+    llm_timeout_ms: 60000
+    attempt_timeout_ms: 65000
+    job_timeout_ms: 130000
+    retries: 1
+    max_concurrent_jobs: 4
   embed:
     timeout_ms: 5000
     retries: 1

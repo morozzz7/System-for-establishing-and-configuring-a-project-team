@@ -218,6 +218,7 @@ func domainBriefFromRecord(b *BriefRecord) domain.Brief {
 			"requirements": b.Requirements,
 			"review":       b.Review,
 			"diagnostics":  b.Diagnostics,
+			"reason_codes": b.ReasonCodes,
 		}),
 	}
 }
@@ -231,19 +232,18 @@ func briefFromStored(row domain.Brief) *BriefRecord {
 		RequestedStartWeek: row.RequestedStartWeek, DeadlineWeek: row.DeadlineWeek,
 		CreatedAt: row.CreatedAt, Text: row.Text,
 		Requirements: []map[string]any{}, Review: []map[string]any{},
-		Diagnostics: map[string]any{},
 	}
 	var stored struct {
 		Requirements []map[string]any `json:"requirements"`
 		Review       []map[string]any `json:"review"`
 		Diagnostics  map[string]any   `json:"diagnostics"`
+		ReasonCodes  []string         `json:"reason_codes"`
 	}
 	if err := json.Unmarshal(row.Data, &stored); err == nil {
 		b.Requirements = stored.Requirements
 		b.Review = stored.Review
-		if stored.Diagnostics != nil {
-			b.Diagnostics = stored.Diagnostics
-		}
+		b.Diagnostics = stored.Diagnostics
+		b.ReasonCodes = stored.ReasonCodes
 	}
 	return b
 }

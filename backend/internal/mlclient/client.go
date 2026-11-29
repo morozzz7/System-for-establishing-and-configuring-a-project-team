@@ -266,8 +266,11 @@ func newClient(baseURL string, httpClient *http.Client) *Client {
 }
 
 func (c *Client) call(ctx context.Context, path string, request, response any, opts []OptimizeOption) (Outcome, error) {
+	return c.callWithPolicy(ctx, path, request, response, c.policies[path], opts)
+}
+
+func (c *Client) callWithPolicy(ctx context.Context, path string, request, response any, policy endpointPolicy, opts []OptimizeOption) (Outcome, error) {
 	start := time.Now()
-	policy := c.policies[path]
 	body, err := json.Marshal(request)
 	if err != nil {
 		mlErr := &Error{Endpoint: path, Kind: KindSchemaInvalid, Detail: err.Error(), Latency: time.Since(start)}
@@ -509,6 +512,12 @@ func (c *Client) Extract(ctx context.Context, request, response any) error {
 // for run/brief diagnostics.
 func (c *Client) ExtractWithOutcome(ctx context.Context, request, response any) (Outcome, error) {
 	return c.call(ctx, PathExtract, request, response, nil)
+}
+
+func (c *Client) ExtractInBackground(ctx context.Context, request, response any) (Outcome, error) {
+	policy := c.policies[PathExtract]
+	policy.timeout = globalRequestCeiling
+	return c.callWithPolicy(ctx, PathExtract, request, response, policy, nil)
 }
 
 // Embed calls /v1/embed with the ADR-004 timeout and retry policy.

@@ -169,10 +169,18 @@ paths:
         `source_type` is `pdf` for PDF, `docx` for DOCX, and `txt` for plain-text formats. The
         extracted text must fit the 200,000 character limit. The expanded DOCX document XML is
         limited to 32 MiB. Submit synthetic or de-identified text (see ADR-004). Returns `202`
-        after requirement extraction.
+        after requirement extraction by default. For a multipart upload with `Prefer: respond-async`,
+        `202` returns the stored brief with status `extracting`. Poll `GET /briefs/{briefId}` until
+        `extracted`, `needs_review`, `confirmed`, or `failed`. The failure reason is in `reason_codes`.
       parameters:
         - $ref: '#/components/parameters/RequestIdHeader'
         - $ref: '#/components/parameters/AcceptLanguage'
+        - in: header
+          name: Prefer
+          description: Use background requirement extraction for a multipart upload.
+          schema:
+            type: string
+            enum: [respond-async]
       requestBody:
         required: true
         content:
@@ -210,10 +218,20 @@ paths:
                   $ref: '#/components/schemas/WeekKey'
       responses:
         '202':
-          description: Brief stored with extracted requirements or requirements awaiting review.
+          description: Brief stored with the current extraction status.
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Preference-Applied:
+              description: Present when processing continues after this response.
+              schema:
+                type: string
+                enum: [respond-async]
+            Location:
+              description: Status resource for an asynchronous submission.
+              schema:
+                type: string
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -565,19 +583,19 @@ paths:
                 needs_review_count: 0
                 reason_codes: []
         '409':
-          description: Unresolved review items remain.
+          description: The brief is awaiting extraction or has no usable extraction result.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
               example:
-                type: https://teamopt.internal/problems/unresolved-review
-                title: Unresolved review items
+                type: https://teamopt.internal/problems/brief-state-conflict
+                title: Conflict
                 status: 409
-                code: CONFLICT_UNRESOLVED_REVIEW
-                detail: 1 requirement still needs human review.
+                code: BRIEF_STATE_CONFLICT
+                detail: Brief has no extraction result to confirm.
                 request_id: req_01HX81
-                reason_codes: [REQ_NEEDS_REVIEW]
+                reason_codes: [BRIEF_STATE_CONFLICT]
         '422':
           $ref: '#/components/responses/Problem422'
 

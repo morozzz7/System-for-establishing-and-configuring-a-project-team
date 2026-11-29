@@ -48,7 +48,11 @@ OR-Tools CP-SAT has no supported Go API, so the optimizer lives in the ML servic
 1. `POST /api/v1/briefs`: brief text/file input (Go). Multipart uploads derive the contract
    `source_type` from the extension. Go parses DOCX and uses Poppler's `pdftotext` from the
    backend image for PDFs with a text layer. Unreadable, empty and oversized uploads are rejected
-   before calling ML.
+   before calling ML. The browser sends PDF and DOCX with `Prefer: respond-async`. Go persists the
+   extracted document text, returns `202` with status `extracting`, and runs ML in the background.
+   The review page polls `GET /api/v1/briefs/{id}` for results or a failure reason. Pending and
+   failed extraction cannot be confirmed or used for optimization. Text submissions and multipart
+   requests without the preference receive the synchronous response.
 2. Go -> ML `POST /v1/extract` -> `Requirement[]` (role, competency, level, criticality must/should/nice,
    effort min/likely/max in person-days, assumptions, confidence, **evidence** span from the brief).
 3. Normalize competencies to taxonomy (ML `/v1/embed` + `/api/v1/taxonomy/normalize`; exact-synonym
@@ -153,8 +157,10 @@ configured via `AUTH_JWT_SECRET`, `AUTH_TOKEN_TTL_MINUTES` and `AUTH_USERS` (see
 the frontend uses `VITE_AUTH_LOGIN`/`VITE_AUTH_PASSWORD` to obtain a token in HTTP mode.
 The LLM extraction model is passed by CD as the `LLM_MODEL` variable (unset or blank falls back to
 `qwen/qwen-2.5-72b-instruct`, which must be overridden for providers serving other model names).
-The gateway's `/api/` read timeout is 90 s so it does not cut off Go's 20 s x2 extract retries
-(65 s global ceiling, ADR-004) and turn an ML failure into a browser 504.
+The gateway's `/api/` read timeout is 90 s to cover synchronous extraction (20 s per Go attempt,
+up to two attempts, ADR-004). Background document extraction allows up to four jobs per backend
+instance, with 60 s per ML attempt and a 130 s job deadline including one retry. Its upload response
+and status requests complete independently of the ML call.
 
 Runtime ports, gateway URLs and the mock/API switch (`VITE_API_BASE_URL`) are documented in `README.md`
 (`README_RU.md` in Russian) and `frontend/README.md`; do not duplicate them here.

@@ -37,9 +37,9 @@ func (h *WorkflowHandler) Register(r chi.Router) {
 }
 func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 	var input service.BriefInput
-	contentType := r.Header.Get("Content-Type")
+	multipart := strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data")
 
-	if strings.HasPrefix(contentType, "multipart/form-data") {
+	if multipart {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBriefUploadBytes)
 		if err := r.ParseMultipartForm(maxBriefFileBytes); err != nil {
 			var tooLarge *http.MaxBytesError
@@ -140,6 +140,27 @@ func (h *WorkflowHandler) CreateBrief(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if multipart && r.Header.Get("Prefer") == "respond-async" {
+		b, err := h.Svc.StartBriefExtraction(r.Context(), input)
+		if errors.Is(err, service.ErrBriefExtractionBusy) {
+			p := domain.NewProblem(http.StatusServiceUnavailable, "CAPABILITY_UNAVAILABLE",
+				err.Error(), requestID(r), nil)
+			retryable := true
+			p.Retryable = &retryable
+			writeProblem(w, p)
+			return
+		}
+		if err != nil {
+			writeProblem(w, domain.NewProblem(http.StatusServiceUnavailable, "CAPABILITY_UNAVAILABLE",
+				"Could not store the uploaded brief", requestID(r), nil))
+			return
+		}
+		w.Header().Set("Preference-Applied", "respond-async")
+		w.Header().Set("Location", "/api/v1/briefs/"+b.BriefID)
+		writeJSON(w, http.StatusAccepted, briefJSON(b))
+		return
+	}
+
 	b, err := h.Svc.CreateBrief(r.Context(), input)
 	if err != nil {
 		writeProblem(w, problem502(r, err))
@@ -162,6 +183,7 @@ func (h *WorkflowHandler) ListBriefs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": out, "meta": map[string]any{"limit": 20, "offset": 0, "total": len(out)}})
 }
 func (h *WorkflowHandler) GetBrief(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	b, ok := h.Svc.GetBrief(chi.URLParam(r, "briefId"))
 	if !ok {
 		writeProblem(w, problem404(r))
@@ -191,6 +213,11 @@ func (h *WorkflowHandler) GetRequirements(w http.ResponseWriter, r *http.Request
 func (h *WorkflowHandler) ConfirmBrief(w http.ResponseWriter, r *http.Request) {
 	b, ok := h.Svc.ConfirmBrief(chi.URLParam(r, "briefId"))
 	if !ok {
+		if b != nil {
+			writeProblem(w, domain.NewProblem(http.StatusConflict, "BRIEF_STATE_CONFLICT",
+				"Brief has no extraction result to confirm", requestID(r), []string{"BRIEF_STATE_CONFLICT"}))
+			return
+		}
 		writeProblem(w, problem404(r))
 		return
 	}
@@ -328,7 +355,10 @@ func (h *WorkflowHandler) GetDecision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 func briefJSON(b *service.BriefRecord) map[string]any {
-	out := map[string]any{"brief_id": b.BriefID, "title": b.Title, "source_type": b.SourceType, "language": b.Language, "status": b.Status, "created_at": b.CreatedAt, "requirement_count": len(b.Requirements), "needs_review_count": len(b.Review), "extraction": b.Diagnostics, "reason_codes": []string{}}
+	out := map[string]any{"brief_id": b.BriefID, "title": b.Title, "source_type": b.SourceType, "language": b.Language, "status": b.Status, "created_at": b.CreatedAt, "requirement_count": len(b.Requirements), "needs_review_count": len(b.Review), "reason_codes": append([]string{}, b.ReasonCodes...)}
+	if b.Diagnostics != nil {
+		out["extraction"] = b.Diagnostics
+	}
 	if b.RequestedStartWeek != "" {
 		out["requested_start_week"] = b.RequestedStartWeek
 	}

@@ -6,6 +6,7 @@ package handler_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -14,8 +15,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
 
 	"github.com/teamopt/backend/internal/handler"
 	"github.com/teamopt/backend/internal/metrics"
@@ -129,7 +132,7 @@ const optimizeUnknownMemberFixture = `{
   "reason_codes": []
 }`
 
-func newWorkflowRouter(t *testing.T, fake *fakeML) chi.Router {
+func newWorkflowRouter(t *testing.T, fake http.RoundTripper) chi.Router {
 	t.Helper()
 	client := mlclient.NewWithHTTPClient("http://fixture", &http.Client{Transport: fake})
 	workflow := service.NewWorkflowService(client)
@@ -403,6 +406,13 @@ func TestCreateBrief_MultipartUpload(t *testing.T) {
 
 func uploadBrief(t *testing.T, r http.Handler, filename string, data []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, newBriefUpload(t, filename, data))
+	return rec
+}
+
+func newBriefUpload(t *testing.T, filename string, data []byte) *http.Request {
+	t.Helper()
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("file", filename)
@@ -422,7 +432,72 @@ func uploadBrief(t *testing.T, r http.Handler, filename string, data []byte) *ht
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/briefs", body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	return rec
+	return req
+}
+
+type extractionTransport func(*http.Request) (*http.Response, error)
+
+func (f extractionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestDocumentExtractionOutlivesUploadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		upstream   int
+		body       string
+		wantStatus string
+		wantCount  int
+	}{
+		{"success", http.StatusOK, extractFixture, "extracted", 1},
+		{"timeout", http.StatusRequestTimeout, `{"reason_codes":["ML_TIMEOUT"]}`, "failed", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowResponse := make(chan struct{})
+			upstream := extractionTransport(func(r *http.Request) (*http.Response, error) {
+				select {
+				case <-allowResponse:
+					return &http.Response{StatusCode: tc.upstream, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(2 * time.Second):
+					return nil, context.DeadlineExceeded
+				}
+			})
+			router := newWorkflowRouter(t, upstream)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			upload := newBriefUpload(t, "brief.DOCX", docxBrief(t)).WithContext(ctx)
+			upload.Header.Set("Prefer", "respond-async")
+			receipt := httptest.NewRecorder()
+			router.ServeHTTP(receipt, upload)
+			cancel()
+
+			require.Equal(t, http.StatusAccepted, receipt.Code, receipt.Body.String())
+			require.Equal(t, "respond-async", receipt.Header().Get("Preference-Applied"))
+			location := receipt.Header().Get("Location")
+			require.NotEmpty(t, location)
+			var brief struct {
+				Status           string   `json:"status"`
+				RequirementCount int      `json:"requirement_count"`
+				ReasonCodes      []string `json:"reason_codes"`
+			}
+			require.NoError(t, json.Unmarshal(receipt.Body.Bytes(), &brief))
+			require.Equal(t, "extracting", brief.Status)
+			confirm := httptest.NewRecorder()
+			router.ServeHTTP(confirm, httptest.NewRequest(http.MethodPost, location+"/requirements:confirm", nil))
+			require.Equal(t, http.StatusConflict, confirm.Code)
+
+			close(allowResponse)
+			require.Eventually(t, func() bool {
+				status := httptest.NewRecorder()
+				router.ServeHTTP(status, httptest.NewRequest(http.MethodGet, location, nil))
+				return status.Code == http.StatusOK && json.Unmarshal(status.Body.Bytes(), &brief) == nil && brief.Status == tc.wantStatus
+			}, time.Second, 10*time.Millisecond)
+			require.Equal(t, tc.wantCount, brief.RequirementCount)
+			if tc.wantStatus == "failed" {
+				require.Equal(t, []string{"ML_TIMEOUT"}, brief.ReasonCodes)
+			}
+		})
+	}
 }

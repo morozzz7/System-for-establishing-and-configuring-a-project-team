@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
-
+from app.extract import router as extract_router
+from app.llm.config import LLMSettings
 from app.main import app
+from httpx import ASGITransport, AsyncClient
 
 
 @pytest_asyncio.fixture()
@@ -39,7 +42,9 @@ async def test_readyz(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_readyz_optimize_capability_and_solver_version(client: AsyncClient) -> None:
+async def test_readyz_optimize_capability_and_solver_version(
+    client: AsyncClient,
+) -> None:
     resp = await client.get("/readyz")
     body = resp.json()
     assert body["capabilities"]["optimize"] == "ready"
@@ -57,6 +62,44 @@ async def test_extract_invalid_body_422(client: AsyncClient) -> None:
     assert body["code"] == "INVALID_REQUEST"
     assert "request_id" in body
     assert isinstance(body["reason_codes"], list)
+
+
+@pytest.mark.asyncio
+async def test_extract_cancels_processing_when_budget_expires(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped = asyncio.Event()
+
+    async def waiting_for_provider(*args, **kwargs):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(extract_router, "llm_extract", waiting_for_provider)
+    monkeypatch.setattr(
+        extract_router,
+        "get_settings",
+        lambda: LLMSettings(api_key="test-key", timeout_ms=20),
+    )
+    resp = await client.post(
+        "/v1/extract",
+        json={
+            "request_id": "req_test00000001",
+            "brief_id": "brf_test0001",
+            "locale": "ru",
+            "brief": {
+                "text": "Разработать сервис на Go",
+                "source_type": "pdf",
+                "language": "ru",
+            },
+            "taxonomy": {},
+            "options": {"timeout_ms": 1000},
+        },
+    )
+    assert resp.status_code == 408
+    assert resp.json()["reason_codes"] == ["ML_TIMEOUT"]
+    assert stopped.is_set()
 
 
 @pytest.mark.asyncio

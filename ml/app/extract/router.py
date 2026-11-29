@@ -11,6 +11,7 @@ Per ADR-005 v2 (`tz_ml_extract_fix_v2.md` §3.7):
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -20,7 +21,7 @@ from fastapi.responses import JSONResponse
 from ..llm.client import LLMClient, LLMError, LLMTimeoutError, LLMUnavailableError
 from ..llm.config import get_settings
 from .diagnostics import build_diagnostics
-from .llm_extract import LLMStats, llm_extract
+from .llm_extract import llm_extract
 from .review import split_for_review
 from .schemas import ExtractRequest, ExtractResponse
 from .taxonomy import get_registry
@@ -142,24 +143,32 @@ async def extract_handler(request: Request) -> JSONResponse:
     effective_timeout_ms = min(
         req.options.timeout_ms, settings.timeout_ms, _HARD_TIMEOUT_CAP_MS
     )
-    effective_settings = settings.model_copy(update={"timeout_ms": effective_timeout_ms})
+    effective_settings = settings.model_copy(
+        update={"timeout_ms": effective_timeout_ms}
+    )
 
     try:
         client = LLMClient(effective_settings)
-        llm_reqs, llm_stats = await llm_extract(
-            brief_text,
-            locale,
-            registry,
-            client,
-            effective_settings,
-            allowed_role_ids=req.taxonomy.role_ids,
-            allowed_competency_ids=req.taxonomy.competency_ids,
-            max_requirements=req.options.max_requirements,
-            min_confidence=req.options.min_confidence,
-            return_candidates=req.options.return_candidates,
-            timeout_ms=effective_timeout_ms,
+        llm_reqs, llm_stats = await asyncio.wait_for(
+            llm_extract(
+                brief_text,
+                locale,
+                registry,
+                client,
+                effective_settings,
+                allowed_role_ids=req.taxonomy.role_ids,
+                allowed_competency_ids=req.taxonomy.competency_ids,
+                max_requirements=req.options.max_requirements,
+                min_confidence=req.options.min_confidence,
+                return_candidates=req.options.return_candidates,
+                timeout_ms=effective_timeout_ms,
+            ),
+            timeout=effective_timeout_ms / 1000,
         )
-    except LLMTimeoutError as exc:
+    except (  # noqa: UP041 - wait_for raises asyncio.TimeoutError on Python 3.10.
+        LLMTimeoutError,
+        asyncio.TimeoutError,
+    ) as exc:
         return JSONResponse(
             status_code=408,
             headers=resp_headers,
@@ -167,7 +176,8 @@ async def extract_handler(request: Request) -> JSONResponse:
                 status=408,
                 code="TIMEOUT",
                 title="Request timed out",
-                detail=str(exc)[:2000],
+                detail=str(exc)[:2000]
+                or f"LLM extraction exceeded {effective_timeout_ms} ms",
                 request_id=request_id,
                 retryable=True,
                 reason_codes=["ML_TIMEOUT"],

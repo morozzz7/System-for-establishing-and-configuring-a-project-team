@@ -102,12 +102,11 @@ export default function BriefsPage() {
     setSubmitting(true);
     try {
       let created: Brief;
-      if (uploadedFile && (!values.text || uploadedFile.name.endsWith('.docx') || uploadedFile.name.endsWith('.pdf'))) {
+      if (uploadedFile && (!values.text || /\.(docx|pdf)$/i.test(uploadedFile.name))) {
         created = await createBriefFromFile(uploadedFile, values.title);
       } else {
         if (!values.text || values.text.trim().length < 20) {
           message.error('Текст ТЗ должен содержать не менее 20 символов');
-          setSubmitting(false);
           return;
         }
         created = await createBrief({ title: values.title, text: values.text });
@@ -115,8 +114,7 @@ export default function BriefsPage() {
 
       form.resetFields();
       setUploadedFile(null);
-      await refresh();
-      message.success(`ТЗ "${created.title}" успешно создано`);
+      message.success(created.status === 'extracting' ? 'Файл принят. Извлекаем требования.' : `ТЗ "${created.title}" успешно создано`);
       navigate(`/briefs/${created.brief_id}/review`);
     } catch (error) {
       message.error(error instanceof Error ? error.message : 'Не удалось обработать ТЗ');
@@ -144,9 +142,9 @@ export default function BriefsPage() {
       dataIndex: 'source_type',
       key: 'source_type',
       width: 120,
-      render: (src: string) => (
-        <Tag color={src === 'document' ? 'purple' : 'blue'}>
-          {src === 'document' ? 'Документ' : 'Текст'}
+      render: (src: Brief['source_type']) => (
+        <Tag color={src === 'text' ? 'blue' : 'purple'}>
+          {src === 'text' ? 'Текст' : src.toUpperCase()}
         </Tag>
       ),
     },
@@ -159,6 +157,7 @@ export default function BriefsPage() {
         if (status === 'confirmed') return <Tag color="success" icon={<CheckCircleOutlined />}>Подтверждено</Tag>;
         if (status === 'needs_review') return <Tag color="warning" icon={<ClockCircleOutlined />}>Нужен аудит</Tag>;
         if (status === 'extracting') return <Tag color="processing">Извлечение...</Tag>;
+        if (status === 'failed') return <Tag color="error">Ошибка извлечения</Tag>;
         return <Tag color="default">{status}</Tag>;
       },
     },
@@ -193,6 +192,7 @@ export default function BriefsPage() {
           </Button>
           <Button
             size="small"
+            disabled={record.status === 'extracting' || record.status === 'uploaded' || record.status === 'failed'}
             onClick={() => navigate(`/runs/config/${record.brief_id}`)}
           >
             Расчёт

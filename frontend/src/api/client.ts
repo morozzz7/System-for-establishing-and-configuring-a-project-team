@@ -35,7 +35,6 @@ import type {
   DecisionResponse,
   Problem,
   FieldError,
-  ReasonCode,
   PageMeta,
 } from '../types';
 import type { MetricDefinition, MetricDefinitionsResponse, WeightPresetListResponse } from '../types/reference';
@@ -188,22 +187,11 @@ export async function createBriefFromFile(file: File, title?: string, language?:
     formData.append('file', file);
     formData.append('title', briefTitle);
     formData.append('language', language ?? 'ru');
-    const headers = await requestHeaders({ method: 'POST', body: formData });
-    const response = await fetch(`${API_BASE}/briefs`, {
+    return backend<Brief>('/briefs', {
       method: 'POST',
       body: formData,
-      headers,
+      headers: { Prefer: 'respond-async' },
     });
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: 'Ошибка загрузки файла' }));
-      throw new ApiError({
-        status: response.status,
-        code: (err as { code?: string }).code ?? 'UPLOAD_FAILED',
-        detail: (err as { detail?: string }).detail ?? 'Не удалось загрузить файл ТЗ',
-        reasonCodes: (err as { reason_codes?: ReasonCode[] }).reason_codes ?? [],
-      });
-    }
-    return (await response.json()) as Brief;
   }
   await delay();
   const fileExt = file.name.toLowerCase();
